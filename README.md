@@ -16,7 +16,7 @@ This repository is an API proxy, not the GENO frontend or a workflow execution e
 
 ## Requirements
 
-- Node.js 18 or later
+- Node.js 22 or later
 - npm
 - An Anthropic API key
 
@@ -108,7 +108,7 @@ npm test
 
 The tests cover request validation, the response contract, missing credentials, upstream failures and timeouts, malformed model output, and security headers.
 
-GitHub Actions runs the same suite on pushes to main and the hardening/** branch family, and on pull requests targeting main.
+GitHub Actions runs the same suite on Node.js 22, 24, and 26 for pushes to main and the hardening/** branch family, and on pull requests targeting main.
 
 ## License
 
