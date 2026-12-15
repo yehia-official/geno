@@ -1,69 +1,115 @@
-# GENO Automation Advisor — Backend Proxy
+# GENO Automation Advisor — API Proxy
 
-سيرفر صغير مهمته الوحيدة إنه يحجب مفتاح Anthropic API عن متصفح الزائر.
-الفرونت إند (`geno-automation-advisor.jsx`) بيبعت المشكلة لـ `/api/advisor`،
-والسيرفر ده هو اللي يكلم Anthropic بمفتاحك السري ويرجّع النتيجة.
+A small Node.js service that keeps the Anthropic API key on the server and returns structured automation plans to the GENO advisor interface.
 
-## 1) التشغيل محليًا (تجربة)
+## What it does
 
-```bash
-cd geno-backend
+- Accepts a short business-process problem in Arabic or English.
+- Sends the request to Anthropic from the server, never from the browser.
+- Returns two n8n-style plans: a 3–4 step quick version and a 5–7 step full version.
+- Validates the model response before returning it to the client.
+- Limits requests to 20 per IP per 15 minutes.
+- Restricts browser access to the configured origin.
+- Applies request-size limits, response security headers, and an upstream timeout.
+
+This repository is an API proxy, not the GENO frontend or a workflow execution engine.
+
+## Requirements
+
+- Node.js 18 or later
+- npm
+- An Anthropic API key
+
+## Run locally
+
+Clone the repository and install its dependencies:
+
+~~~bash
+git clone https://github.com/yehia-official/geno.git
+cd geno
 npm install
+~~~
+
+Create a local environment file:
+
+~~~bash
 cp .env.example .env
-# افتح .env واكتب مفتاح Anthropic API الحقيقي بتاعك
+~~~
+
+Set ANTHROPIC_API_KEY and ALLOWED_ORIGIN in .env. Then start the server:
+
+~~~bash
 npm start
-```
+~~~
 
-السيرفر هيشتغل على `http://localhost:3001`.
+The API listens on http://localhost:3001 by default. Set PORT to use another port.
 
-## 2) ربطه بالفرونت إند
+## API
 
-فيه طريقتين حسب إزاي الموقع هيتنشر:
+### GET /health
 
-### أ) نفس الدومين (الأسهل — موصى بيها)
-لو السيرفر ده والفرونت إند هيتقدموا من نفس الدومين (عن طريق Nginx أو reverse proxy
-بيوجّه `/api/*` للسيرفر ده)، الكود جاهز زي ما هو — الاستدعاء `fetch("/api/advisor")`
-هيشتغل من غير أي تعديل.
+Returns a basic process health response:
 
-مثال إعداد Nginx بسيط:
-```nginx
-location /api/ {
-    proxy_pass http://localhost:3001;
+~~~json
+{ "ok": true }
+~~~
+
+### POST /api/advisor
+
+Request:
+
+~~~json
+{
+  "problem": "We manually follow up with every new customer inquiry."
 }
-location / {
-    root /var/www/geno-frontend/build;
-    try_files $uri /index.html;
-}
-```
+~~~
 
-### ب) دومين منفصل للـ backend
-لو السيرفر هيتنشر على دومين تاني (مثلاً `api.geno.dev`)، غيّر في الكومبوننت
-السطر:
-```js
-fetch("/api/advisor", ...)
-```
-لـ:
-```js
-fetch("https://api.geno.dev/api/advisor", ...)
-```
-وتأكد إن `ALLOWED_ORIGIN` في `.env` مظبوط على دومين الموقع الأساسي بالظبط
-(`https://geno.dev`) عشان الـ CORS يشتغل صح.
+The problem field must be a non-empty string of at most 800 characters.
 
-## 3) النشر الفعلي (Production)
+A successful response contains:
 
-أي منصة استضافة Node عادية تظبط، زي:
-- Railway / Render / Fly.io (الأسهل، فيهم إعداد سريع لـ env vars)
-- VPS عادي مع PM2 + Nginx
+- summary: a concise description of the automation opportunity.
+- category: one of E-commerce, Content, Customer Support, Sales, Operations, or Other.
+- manualHoursPerWeek and automatedHoursPerWeek: non-negative numeric estimates.
+- tracks.quick: 3–4 workflow nodes.
+- tracks.full: 5–7 workflow nodes.
 
-**مهم قبل النشر:**
-- [ ] `ANTHROPIC_API_KEY` متحطتش في أي كود أو Git repo — بس في env vars على السيرفر
-- [ ] `ALLOWED_ORIGIN` مظبوط على دومين GENO الحقيقي بالظبط (مش `*`)
-- [ ] الـ rate limiter (20 طلب / 15 دقيقة لكل IP) مناسب لحجم الزيارات المتوقع —
-      عدّل القيمة في `server.js` لو محتاج أعلى أو أقل
-- [ ] فعّل HTTPS (أغلب منصات الاستضافة بتوفره تلقائي)
+Each track starts with a trigger node. Every node includes type, title, tool, and description. The server rejects malformed or incomplete model output rather than passing unvalidated data to the client.
 
-## 4) تكلفة تقريبية
+## Configuration
 
-كل طلب بيستهلك تقريبًا 1000-1400 output token من نموذج Sonnet. راجع
-[أسعار الـ API الحالية](https://docs.claude.com) قبل النشر لحساب التكلفة
-المتوقعة على حسب عدد الزوار المتوقع شهريًا.
+| Variable | Required | Description |
+| --- | --- | --- |
+| ANTHROPIC_API_KEY | Yes | Server-side Anthropic credential. |
+| ALLOWED_ORIGIN | Recommended | Exact browser origin allowed by CORS. |
+| PORT | No | HTTP port; defaults to 3001. |
+
+Never commit .env, API keys, or other credentials. The repository includes .gitignore rules for local environment files.
+
+## Security notes
+
+- The API key is read from the server environment and sent only in the upstream request header.
+- The endpoint rejects non-string, empty, and oversized problem descriptions.
+- The Anthropic request has a 20-second timeout.
+- Upstream errors and model parse failures are logged without dumping user prompts or raw model output.
+- The API returns controlled errors for unavailable upstream services and invalid model responses.
+- The built-in rate limiter is in-memory. When running multiple server instances, use a shared store and configure trusted proxy behavior for your hosting platform.
+- Configure HTTPS at the reverse proxy or hosting provider before exposing the service publicly.
+
+The /health endpoint is a liveness check; it does not verify Anthropic credentials or upstream availability.
+
+## Tests and CI
+
+Run the regression suite locally:
+
+~~~bash
+npm test
+~~~
+
+The tests cover request validation, the response contract, missing credentials, upstream failures and timeouts, malformed model output, and security headers.
+
+GitHub Actions runs the same suite on pushes to main and the hardening/** branch family, and on pull requests targeting main.
+
+## License
+
+No license file is currently included. Contact the repository owner before redistributing this code.
