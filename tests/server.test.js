@@ -102,13 +102,14 @@ test("rejects invalid workflow categories, node counts, and first-node types", (
 
 test("serves health without exposing Express or caching responses", async () => {
   await withServer({}, async (baseUrl) => {
-    const response = await fetch(baseUrl + "/health");
+    const response = await fetch(baseUrl + "/health", { headers: { Origin: "https://geno.example" } });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true });
     assert.equal(response.headers.get("x-powered-by"), null);
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
     assert.equal(response.headers.get("x-frame-options"), "DENY");
     assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("access-control-allow-origin"), "https://geno.example");
   });
 });
 
@@ -161,6 +162,20 @@ test("does not call Anthropic when the API key is missing", async () => {
   });
 
   assert.equal(called, false);
+});
+
+
+test("limits excessive requests from the same client IP", async () => {
+  await withServer({ apiKey: "" }, async (baseUrl) => {
+    for (let request = 0; request < 20; request += 1) {
+      const response = await postProblem(baseUrl, { problem: "Automate reports" });
+      assert.equal(response.status, 503);
+    }
+
+    const limited = await postProblem(baseUrl, { problem: "Automate reports" });
+    assert.equal(limited.status, 429);
+    assert.deepEqual(await limited.json(), { error: "Too many requests. Try again later." });
+  });
 });
 
 test("maps upstream errors and timeouts to safe responses", async (t) => {
@@ -219,6 +234,20 @@ test("rejects malformed and structurally invalid model responses", async (t) => 
       assert.equal(response.status, 502);
       assert.deepEqual(await response.json(), { error: "advisor response failed validation" });
     });
+  });
+});
+
+
+test("rejects JSON request bodies larger than the parser limit", async () => {
+  await withServer({}, async (baseUrl) => {
+    const response = await fetch(baseUrl + "/api/advisor", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"problem":"' + "x".repeat(11_000) + '"}'
+    });
+
+    assert.equal(response.status, 413);
+    assert.deepEqual(await response.json(), { error: "request body is too large" });
   });
 });
 
