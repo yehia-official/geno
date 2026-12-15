@@ -1,115 +1,232 @@
-// GENO Automation Advisor — backend proxy
-// يستقبل مشكلة المستخدم، يكلم Anthropic API بالـ key السري، ويرجع النتيجة للفرونت إند.
-// الـ API key بيفضل على السيرفر بس وميوصلش لمتصفح الزائر خالص.
-
+// GENO Automation Advisor — secure Anthropic API proxy.
 require("dotenv").config();
+
 const express = require("express");
 const cors = require("cors");
 const rateLimit = require("express-rate-limit");
 
-const app = express();
-app.use(express.json({ limit: "10kb" }));
+const SYSTEM_PROMPT = [
+  "You are the automation advisor embedded in GENO's website, an AI automation studio.",
+  "A visitor describes a repetitive business problem, in Arabic or English.",
+  "Design two realistic n8n-style automation workflows: a cheap/simple quick version and a more complete full version.",
+  "Respond in the SAME language the user wrote in for all text fields.",
+  "Return ONLY valid JSON with this shape:",
+  '{"summary":"one short sentence","category":"E-commerce|Content|Customer Support|Sales|Operations|Other","manualHoursPerWeek":0,"automatedHoursPerWeek":0,"tracks":{"quick":{"label":"...","nodes":[{"type":"trigger|logic|action","title":"2-4 words","tool":"specific integration","description":"one short sentence"}]},"full":{"label":"...","nodes":[{"type":"trigger|logic|action","title":"...","tool":"...","description":"..."}]}}}',
+  "The quick track must contain 3-4 nodes; the full track must contain 5-7 nodes.",
+  "The first node in both tracks must be type trigger.",
+  "Keep every field concise because the result is rendered in small UI cards."
+].join("\n");
 
-// CORS: اسمح بس لدومين موقعك (غيّر القيمة دي لدومين GENO الحقيقي)
-const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "https://geno.dev";
-app.use(
-  cors({
-    origin: ALLOWED_ORIGIN,
-    methods: ["POST"],
-  })
-);
+const ALLOWED_CATEGORIES = new Set([
+  "E-commerce",
+  "Content",
+  "Customer Support",
+  "Sales",
+  "Operations",
+  "Other"
+]);
+const ALLOWED_NODE_TYPES = new Set(["trigger", "logic", "action"]);
 
-// Rate limiting: يمنع استغلال الـ endpoint وضياع فلوسك على استدعاءات كتير
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 دقيقة
-  max: 20, // 20 طلب لكل IP كل 15 دقيقة
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "طلبات كتير جدًا، جرب بعد شوية." },
-});
-
-const SYSTEM_PROMPT = `You are the automation advisor embedded in GENO's website, an AI automation studio. A visitor describes a repetitive business problem, in Arabic or English. Design two realistic n8n-style automation workflows that solve it: a cheap/simple "quick" version and a more complete "full" version.
-
-Respond in the SAME language the user wrote in (Arabic or English) for all text fields. Return ONLY valid JSON, no markdown fences, no preamble, matching exactly this shape:
-
-{
-  "summary": "one short sentence reframing their problem as an automatable workflow",
-  "category": "one of: E-commerce, Content, Customer Support, Sales, Operations, Other",
-  "manualHoursPerWeek": number (realistic current hours/week spent on this manually),
-  "automatedHoursPerWeek": number (realistic remaining hours/week after automation, can be near 0),
-  "tracks": {
-    "quick": {
-      "label": "short label for this track (e.g. 'Quick win' or 'الحل السريع')",
-      "nodes": [ {"type": "trigger|logic|action", "title": "short node name (2-4 words)", "tool": "specific n8n node or integration name", "description": "one short sentence"} ]
-    },
-    "full": {
-      "label": "short label (e.g. 'Full automation' or 'الحل الكامل')",
-      "nodes": [ {"type": "trigger|logic|action", "title": "...", "tool": "...", "description": "..."} ]
-    }
-  }
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
-Rules: "quick" has 3-4 nodes using minimal/free tools. "full" has 5-7 nodes, more robust, first node in both must be type "trigger". Keep every field concise — this renders in small UI cards.`;
-
-app.post("/api/advisor", limiter, async (req, res) => {
-  const problem = (req.body?.problem || "").toString().trim();
-
-  if (!problem) {
-    return res.status(400).json({ error: "problem is required" });
+function isValidTrack(track, minNodes, maxNodes) {
+  if (
+    !track ||
+    typeof track !== "object" ||
+    !isNonEmptyString(track.label) ||
+    !Array.isArray(track.nodes) ||
+    track.nodes.length < minNodes ||
+    track.nodes.length > maxNodes
+  ) {
+    return false;
   }
-  if (problem.length > 800) {
-    return res.status(400).json({ error: "problem is too long" });
+
+  return (
+    track.nodes[0]?.type === "trigger" &&
+    track.nodes.every((node) => (
+      node &&
+      typeof node === "object" &&
+      ALLOWED_NODE_TYPES.has(node.type) &&
+      isNonEmptyString(node.title) &&
+      isNonEmptyString(node.tool) &&
+      isNonEmptyString(node.description)
+    ))
+  );
+}
+
+function validateAdvisorPayload(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return false;
   }
 
-  try {
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": process.env.ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-6",
-        max_tokens: 1400,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: "user", content: problem }],
-      }),
-    });
+  if (
+    !isNonEmptyString(payload.summary) ||
+    !ALLOWED_CATEGORIES.has(payload.category) ||
+    !Number.isFinite(payload.manualHoursPerWeek) ||
+    payload.manualHoursPerWeek < 0 ||
+    !Number.isFinite(payload.automatedHoursPerWeek) ||
+    payload.automatedHoursPerWeek < 0 ||
+    payload.automatedHoursPerWeek > payload.manualHoursPerWeek
+  ) {
+    return false;
+  }
 
-    if (!response.ok) {
-      const errText = await response.text();
-      console.error("Anthropic API error:", response.status, errText);
-      return res.status(502).json({ error: "upstream error" });
+  return (
+    isValidTrack(payload.tracks?.quick, 3, 4) &&
+    isValidTrack(payload.tracks?.full, 5, 7)
+  );
+}
+
+function createApp(options = {}) {
+  const fetchImpl = options.fetchImpl || global.fetch;
+  const apiKey = options.apiKey ?? process.env.ANTHROPIC_API_KEY;
+  const allowedOrigin =
+    options.allowedOrigin || process.env.ALLOWED_ORIGIN || "https://geno.dev";
+  const requestTimeoutMs = options.requestTimeoutMs || 20_000;
+
+  const app = express();
+  app.disable("x-powered-by");
+
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+
+  app.use(express.json({ limit: "10kb", strict: true }));
+  app.use(
+    cors({
+      origin: allowedOrigin,
+      methods: ["POST"],
+      optionsSuccessStatus: 204
+    })
+  );
+
+  const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ error: "Too many requests. Try again later." });
+    }
+  });
+
+  app.get("/health", (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.post("/api/advisor", limiter, async (req, res) => {
+    if (typeof req.body?.problem !== "string") {
+      return res.status(400).json({ error: "problem must be a string" });
     }
 
-    const data = await response.json();
-    const text = (data.content || [])
-      .map((b) => b.text || "")
-      .join("")
+    const problem = req.body.problem.trim();
+    if (!problem) {
+      return res.status(400).json({ error: "problem is required" });
+    }
+    if (problem.length > 800) {
+      return res.status(400).json({ error: "problem is too long" });
+    }
+
+    if (!isNonEmptyString(apiKey) || typeof fetchImpl !== "function") {
+      return res.status(503).json({ error: "advisor service is not configured" });
+    }
+
+    let upstream;
+    try {
+      upstream = await fetchImpl("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01"
+        },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-6",
+          max_tokens: 1400,
+          system: SYSTEM_PROMPT,
+          messages: [{ role: "user", content: problem }]
+        }),
+        signal: AbortSignal.timeout(requestTimeoutMs)
+      });
+    } catch (error) {
+      const timedOut =
+        error?.name === "TimeoutError" || error?.name === "AbortError";
+      console.error(timedOut ? "Anthropic request timed out" : "Anthropic request failed");
+      return res
+        .status(timedOut ? 504 : 502)
+        .json({ error: timedOut ? "advisor request timed out" : "upstream request failed" });
+    }
+
+    if (!upstream?.ok) {
+      console.error("Anthropic API returned status:", upstream?.status || "unknown");
+      return res.status(502).json({ error: "upstream service error" });
+    }
+
+    let data;
+    try {
+      data = await upstream.json();
+    } catch {
+      return res.status(502).json({ error: "invalid upstream response" });
+    }
+
+    const responseText = Array.isArray(data?.content)
+      ? data.content
+          .filter((block) => block && typeof block.text === "string")
+          .map((block) => block.text)
+          .join("")
+          .trim()
+      : "";
+
+    const clean = responseText
+      .replace(/^\x60{3}(?:json)?\s*/i, "")
+      .replace(/\s*\x60{3}$/i, "")
       .trim();
-    const clean = text.replace(/```json|```/g, "").trim();
 
     let parsed;
     try {
       parsed = JSON.parse(clean);
-    } catch (e) {
-      console.error("Failed to parse model output:", text);
-      return res.status(502).json({ error: "bad model output" });
+    } catch {
+      // Never log model output: it may contain user-provided information.
+      console.error("Anthropic returned non-JSON advisor content");
+      return res.status(502).json({ error: "invalid advisor response" });
     }
 
-    if (!parsed.tracks?.quick?.nodes?.length || !parsed.tracks?.full?.nodes?.length) {
-      return res.status(502).json({ error: "bad shape" });
+    if (!validateAdvisorPayload(parsed)) {
+      return res.status(502).json({ error: "advisor response failed validation" });
     }
 
-    res.json(parsed);
-  } catch (e) {
-    console.error("Server error:", e);
-    res.status(500).json({ error: "internal error" });
-  }
-});
+    return res.json(parsed);
+  });
 
-app.get("/health", (req, res) => res.json({ ok: true }));
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) {
+      return next(error);
+    }
+    if (error?.type === "entity.too.large") {
+      return res.status(413).json({ error: "request body is too large" });
+    }
+    if (error instanceof SyntaxError && error.status === 400 && "body" in error) {
+      return res.status(400).json({ error: "invalid JSON" });
+    }
+    console.error("Unhandled request error");
+    return res.status(500).json({ error: "internal server error" });
+  });
 
-const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => console.log(`GENO advisor proxy running on port ${PORT}`));
+  return app;
+}
+
+if (require.main === module) {
+  const PORT = Number.parseInt(process.env.PORT || "3001", 10);
+  const app = createApp();
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log("GENO advisor proxy listening on port " + PORT);
+  });
+}
+
+module.exports = { createApp, validateAdvisorPayload };
