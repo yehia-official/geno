@@ -1,6 +1,6 @@
 {
   "name": "geno-advisor-backend",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Validated and rate-limited Anthropic proxy for GENO's AI Automation Advisor",
   "main": "server.js",
   "scripts": {
@@ -15,6 +15,6 @@
     "express-rate-limit": "^7.4.0"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   }
 }
