@@ -157,7 +157,9 @@ function createApp(options = {}) {
       });
     } catch (error) {
       const timedOut =
-        error?.name === "TimeoutError" || error?.name === "AbortError";
+        upstreamTimeout.aborted ||
+        error?.name === "TimeoutError" ||
+        error?.name === "AbortError";
       console.error(timedOut ? "Anthropic request timed out" : "Anthropic request failed");
       return res
         .status(timedOut ? 504 : 502)
