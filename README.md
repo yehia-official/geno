@@ -1,115 +1,228 @@
+<div align="center">
+
 # GENO Automation Advisor — API Proxy
 
-A small Node.js service that keeps the Anthropic API key on the server and returns structured automation plans to the GENO advisor interface.
+### From a business problem to a structured automation plan.
 
-## What it does
+**A small Node.js boundary between the GENO advisor interface and Anthropic — keeping the provider credential server-side and validating the model response before returning it.**
 
-- Accepts a short business-process problem in Arabic or English.
-- Sends the request to Anthropic from the server, never from the browser.
-- Returns two n8n-style plans: a 3–4 step quick version and a 5–7 step full version.
-- Validates the model response before returning it to the client.
-- Limits requests to 20 per IP per 15 minutes.
-- Restricts browser access to the configured origin.
-- Applies request-size limits, response security headers, and an upstream timeout.
+[![CI](https://github.com/yehia-official/geno/actions/workflows/ci.yml/badge.svg)](https://github.com/yehia-official/geno/actions/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Express](https://img.shields.io/badge/Express-4-000000?logo=express&logoColor=white)](https://expressjs.com/)
+[![API](https://img.shields.io/badge/API-JSON%20over%20HTTP-2563eb)](#-http-api)
 
-This repository is an API proxy, not the GENO frontend or a workflow execution engine.
+[API contract](#-http-api) · [Architecture](#-request-lifecycle) · [Local setup](#-run-locally) · [Security](#-security-model-and-production-notes)
 
-## Requirements
+</div>
 
-- Node.js 22 or later
+---
+
+## Why this service exists
+
+The browser should not need to know an Anthropic API key, and the frontend should not have to trust arbitrary model text as if it were an application contract.
+
+GENO's advisor accepts a short operational problem in Arabic or English and asks the model for two possible n8n-style plans:
+
+- **Quick win:** a smaller 3–4 node path.
+- **Full workflow:** a more complete 5–7 node path.
+
+This repository is the **backend API proxy for that experience**. It is not the GENO frontend, an n8n workflow runner, or an automation execution engine.
+
+## Request lifecycle
+
+```mermaid
+flowchart TD
+    A["GENO web interface"] -->|"POST /api/advisor"| B["Express API"]
+    B --> C["Input validation<br/>string · non-empty · ≤800 chars"]
+    C --> D["Rate limit + origin policy"]
+    D --> E["Anthropic Messages API<br/>credential stays server-side"]
+    E --> F["Parse model response"]
+    F --> G["Validate response schema"]
+    G -->|Valid| H["Return structured JSON"]
+    G -->|Invalid| I["Controlled upstream error"]
+    E -->|Timeout / provider error| I
+```
+
+The backend is intentionally strict at the boundary: model output is parsed and checked for the expected shape before the client receives it.
+
+## ✦ What the API returns
+
+A successful response follows this shape:
+
+```json
+{
+  "summary": "Automate routine customer follow-up.",
+  "category": "Operations",
+  "manualHoursPerWeek": 8,
+  "automatedHoursPerWeek": 1,
+  "tracks": {
+    "quick": {
+      "label": "Quick win",
+      "nodes": [
+        { "type": "trigger", "title": "New request", "tool": "n8n", "description": "Start when a new request arrives." },
+        { "type": "logic", "title": "Check details", "tool": "n8n", "description": "Validate the required information." },
+        { "type": "action", "title": "Send reply", "tool": "Email", "description": "Send the appropriate response." }
+      ]
+    },
+    "full": {
+      "label": "Full automation",
+      "nodes": [
+        { "type": "trigger", "title": "New request", "tool": "n8n", "description": "Start when a new request arrives." },
+        { "type": "logic", "title": "Check details", "tool": "n8n", "description": "Validate the required information." },
+        { "type": "action", "title": "Enrich record", "tool": "CRM", "description": "Add useful context to the record." },
+        { "type": "logic", "title": "Assign owner", "tool": "n8n", "description": "Choose the responsible team member." },
+        { "type": "action", "title": "Notify team", "tool": "Slack", "description": "Send the assignment notification." }
+      ]
+    }
+  }
+}
+```
+
+The values above are an illustrative contract example, not a guaranteed prediction of actual time savings. The service validates that hour estimates are finite and non-negative, and that automated hours do not exceed manual hours.
+
+### Response contract
+
+| Field | Contract |
+| --- | --- |
+| `summary` | Non-empty string |
+| `category` | `E-commerce`, `Content`, `Customer Support`, `Sales`, `Operations`, or `Other` |
+| `manualHoursPerWeek` / `automatedHoursPerWeek` | Finite, non-negative numbers |
+| `tracks.quick.nodes` | 3–4 nodes |
+| `tracks.full.nodes` | 5–7 nodes |
+| Node `type` | `trigger`, `logic`, or `action` |
+| First node in each track | Must be a `trigger` |
+
+Every node also needs a non-empty `title`, `tool`, and `description`.
+
+## ⚡ Run locally
+
+### Requirements
+
+- Node.js 22 or newer
 - npm
 - An Anthropic API key
 
-## Run locally
+### Install and configure
 
-Clone the repository and install its dependencies:
-
-~~~bash
+```bash
 git clone https://github.com/yehia-official/geno.git
 cd geno
 npm install
-~~~
+```
 
 Create a local environment file:
 
-~~~bash
+```bash
 cp .env.example .env
-~~~
+```
 
-Set ANTHROPIC_API_KEY and ALLOWED_ORIGIN in .env. Then start the server:
+Set the required values:
 
-~~~bash
+```dotenv
+ANTHROPIC_API_KEY=your-server-side-key
+ALLOWED_ORIGIN=http://localhost:3000
+PORT=3001
+```
+
+Start the service:
+
+```bash
 npm start
-~~~
+```
 
-The API listens on http://localhost:3001 by default. Set PORT to use another port.
+The API listens on `http://localhost:3001` by default. For development with automatic restarts:
 
-## API
+```bash
+npm run dev
+```
 
-### GET /health
+## HTTP API
 
-Returns a basic process health response:
+### `GET /health`
 
-~~~json
+A process liveness check:
+
+```bash
+curl http://localhost:3001/health
+```
+
+Response:
+
+```json
 { "ok": true }
-~~~
+```
 
-### POST /api/advisor
+This endpoint does **not** verify the Anthropic key or provider availability.
 
-Request:
+### `POST /api/advisor`
 
-~~~json
-{
-  "problem": "We manually follow up with every new customer inquiry."
-}
-~~~
+Submit a business-process problem:
 
-The problem field must be a non-empty string of at most 800 characters.
+```bash
+curl -X POST http://localhost:3001/api/advisor \
+  -H "Content-Type: application/json" \
+  -H "Origin: http://localhost:3000" \
+  -d '{"problem":"We manually follow up with every new customer inquiry."}'
+```
 
-A successful response contains:
+The `problem` field must be a non-empty string of at most 800 characters. The service returns a validated JSON plan or a controlled error response.
 
-- summary: a concise description of the automation opportunity.
-- category: one of E-commerce, Content, Customer Support, Sales, Operations, or Other.
-- manualHoursPerWeek and automatedHoursPerWeek: non-negative numeric estimates.
-- tracks.quick: 3–4 workflow nodes.
-- tracks.full: 5–7 workflow nodes.
+| Status | Meaning |
+| ---: | --- |
+| `200` | Validated advisor payload |
+| `400` | Missing, invalid, empty, or oversized problem |
+| `429` | Request limit reached |
+| `502` | Upstream or model response failure |
+| `503` | Service is not configured |
+| `504` | Upstream request timed out |
 
-Each track starts with a trigger node. Every node includes type, title, tool, and description. The server rejects malformed or incomplete model output rather than passing unvalidated data to the client.
+## Security model and production notes
 
-## Configuration
+The current implementation includes several defensive controls:
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| ANTHROPIC_API_KEY | Yes | Server-side Anthropic credential. |
-| ALLOWED_ORIGIN | Recommended | Exact browser origin allowed by CORS. |
-| PORT | No | HTTP port; defaults to 3001. |
+| Control | Current behavior |
+| --- | --- |
+| Provider secret | `ANTHROPIC_API_KEY` is read by the server and sent only in the upstream request header. |
+| Browser origin | CORS allows the configured exact `ALLOWED_ORIGIN` (default: `https://geno.dev`). |
+| Request size | Express JSON body limit is 10 KB. |
+| Problem input | Requires a string, trimmed and limited to 800 characters. |
+| Rate limit | 20 requests per IP per 15-minute window, with standard rate-limit headers. |
+| Upstream timeout | 20 seconds by default; configurable in `createApp` for tests/embedding. |
+| Response headers | `nosniff`, frame denial, no-referrer, and `no-store`. |
+| Model output | JSON parsing and schema validation before returning data. |
+| Error logging | Avoids logging user prompt text and raw model output. |
 
-Never commit .env, API keys, or other credentials. The repository includes .gitignore rules for local environment files.
+### Before exposing it to production traffic
 
-## Security notes
+- **CORS is not authentication.** It controls browser origins; it does not prevent direct HTTP clients from calling the endpoint. Add an application-level identity or access-control layer if the endpoint must be restricted.
+- The built-in rate limiter uses in-memory state. For multiple server instances, use a shared rate-limit store and configure trusted proxy behavior deliberately.
+- Put the service behind HTTPS at your hosting platform or reverse proxy.
+- Keep provider keys in the hosting platform's secret manager, rotate them as required, and never commit `.env`.
+- Review data-retention, privacy, and provider policies before sending customer or regulated information to an LLM.
+- Treat the generated workflow as a draft for human review; this API does not create, validate, or execute an n8n workflow.
 
-- The API key is read from the server environment and sent only in the upstream request header.
-- The endpoint rejects non-string, empty, and oversized problem descriptions.
-- The Anthropic request has a 20-second timeout.
-- Upstream errors and model parse failures are logged without dumping user prompts or raw model output.
-- The API returns controlled errors for unavailable upstream services and invalid model responses.
-- The built-in rate limiter is in-memory. When running multiple server instances, use a shared store and configure trusted proxy behavior for your hosting platform.
-- Configure HTTPS at the reverse proxy or hosting provider before exposing the service publicly.
+## Verification
 
-The /health endpoint is a liveness check; it does not verify Anthropic credentials or upstream availability.
+Run the regression suite:
 
-## Tests and CI
-
-Run the regression suite locally:
-
-~~~bash
+```bash
 npm test
-~~~
+```
 
-The tests cover request validation, the response contract, missing credentials, upstream failures and timeouts, malformed model output, and security headers.
+Tests cover the response contract, input validation, missing credentials, request limits, upstream errors/timeouts, malformed model output, and security headers.
 
-GitHub Actions runs the same suite on Node.js 22, 24, and 26 for pushes to main and the hardening/** branch family, and on pull requests targeting main.
+GitHub Actions runs the suite on Node.js 22, 24, and 26 for pushes to `main`, `hardening/**`, and pull requests targeting `main`.
 
-## License
+## Project boundary
 
-No license file is currently included. Contact the repository owner before redistributing this code.
+This repository contains the GENO advisor API proxy only. The user interface and any workflow execution/approval system are separate concerns.
+
+**Licensing note:** no license file is currently included in this repository. Public visibility does not itself grant permission to reuse or redistribute the code. Contact the repository owner before adopting it in another product.
+
+---
+
+<div align="center">
+
+**A safer boundary between an LLM and an application contract.**
+
+</div>
