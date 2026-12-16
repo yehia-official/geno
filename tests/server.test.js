@@ -190,6 +190,28 @@ test("maps upstream errors and timeouts to safe responses", async (t) => {
     });
   });
 
+  await t.test("upstream body timeout", async () => {
+    await withServer({
+      apiKey: "test-key",
+      requestTimeoutMs: 25,
+      fetchImpl: async (_url, options) => ({
+        ok: true,
+        status: 200,
+        json: () => new Promise((_resolve, reject) => {
+          options.signal.addEventListener(
+            "abort",
+            () => reject(options.signal.reason),
+            { once: true }
+          );
+        })
+      })
+    }, async (baseUrl) => {
+      const response = await postProblem(baseUrl, { problem: "Automate reports" });
+      assert.equal(response.status, 504);
+      assert.deepEqual(await response.json(), { error: "advisor request timed out" });
+    });
+  });
+
   await t.test("upstream timeout", async () => {
     await withServer({
       apiKey: "test-key",
