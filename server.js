@@ -137,6 +137,7 @@ function createApp(options = {}) {
       return res.status(503).json({ error: "advisor service is not configured" });
     }
 
+    const upstreamTimeout = AbortSignal.timeout(requestTimeoutMs);
     let upstream;
     try {
       upstream = await fetchImpl("https://api.anthropic.com/v1/messages", {
@@ -152,7 +153,7 @@ function createApp(options = {}) {
           system: SYSTEM_PROMPT,
           messages: [{ role: "user", content: problem }]
         }),
-        signal: AbortSignal.timeout(requestTimeoutMs)
+        signal: upstreamTimeout
       });
     } catch (error) {
       const timedOut =
@@ -172,6 +173,9 @@ function createApp(options = {}) {
     try {
       data = await upstream.json();
     } catch {
+      if (upstreamTimeout.aborted) {
+        return res.status(504).json({ error: "advisor request timed out" });
+      }
       return res.status(502).json({ error: "invalid upstream response" });
     }
 
