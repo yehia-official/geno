@@ -17,7 +17,12 @@
 
 ---
 
-## Why this service exists
+## 
+<p align="center">
+  <img src="assets/readme-hero.svg" alt="GENO guarded LLM request lifecycle" width="100%" />
+</p>
+
+Why this service exists
 
 The browser should not need to know an Anthropic API key, and the frontend should not have to trust arbitrary model text as if it were an application contract.
 
